@@ -30,8 +30,7 @@ namespace Avalonia.Controls
 
         public void Dispose()
         {
-            StopTimer();
-            CancelPendingClose();
+            ResetTipControl();
             _subscriptions.Dispose();
         }
 
@@ -146,21 +145,17 @@ namespace Avalonia.Controls
             }
 
             OnTipControlChanged(_tipControl, newControl);
-            _tipControl = newControl;
-            _pointerOverTip = false;
-            _pointerOverOwner = false;
         }
 
         private void SchedulePendingClose()
         {
-            var control = _tipControl;
             var closeId = ++_pendingCloseId;
 
             // Post below input priority: any pointer event is processed before this callback and gets a chance to cancel it.
             Dispatcher.UIThread.Post(
                 () =>
                 {
-                    if (_pendingCloseId == closeId && _tipControl == control)
+                    if (_pendingCloseId == closeId)
                         CloseCurrentTip();
                 },
                 DispatcherPriority.Background);
@@ -171,8 +166,24 @@ namespace Avalonia.Controls
 
         private void CloseCurrentTip()
         {
+            var control = _tipControl;
+            ResetTipControl();
+            control?.ClearValue(ToolTip.IsOpenProperty);
+        }
+
+        private void TipControlDetached(object? sender, VisualTreeAttachmentEventArgs e)
+        {
+            // Popup handles closing an open tip. We also track pending and dismissed tips.
+            if (sender == _tipControl)
+                ResetTipControl();
+        }
+
+        private void ResetTipControl()
+        {
             StopTimer();
-            _tipControl?.ClearValue(ToolTip.IsOpenProperty);
+            CancelPendingClose();
+            if (_tipControl != null)
+                _tipControl.DetachedFromVisualTree -= TipControlDetached;
             _tipControl = null;
             _pointerOverTip = false;
             _pointerOverOwner = false;
@@ -212,7 +223,7 @@ namespace Avalonia.Controls
 
         private void OnTipControlChanged(Control? oldValue, Control? newValue)
         {
-            StopTimer();
+            ResetTipControl();
 
             var closedPreviousTip = false; // avoid race conditions by remembering whether we closed a tooltip in the current call.
 
@@ -222,7 +233,14 @@ namespace Avalonia.Controls
                 closedPreviousTip = true;
             }
 
-            if (newValue != null && !ToolTip.GetIsOpen(newValue))
+            // Closing the old tip can detach the next target or select another one.
+            if (newValue is not { IsAttachedToVisualTree: true } || _tipControl != null)
+                return;
+
+            _tipControl = newValue;
+            newValue.DetachedFromVisualTree += TipControlDetached;
+
+            if (!ToolTip.GetIsOpen(newValue))
             {
                 var betweenShowDelay = ToolTip.GetBetweenShowDelay(newValue);
 

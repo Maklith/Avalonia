@@ -305,6 +305,63 @@ namespace Avalonia.Controls.UnitTests
         }
 
         [Fact]
+        public void Detaching_Target_Cancels_Pending_Show()
+        {
+            using var app = UnitTestApplication.Start(ConfigureServices(TestServices.FocusableWindow));
+            var target = new Decorator { [ToolTip.TipProperty] = "Tip" };
+            var panel = new Panel { Children = { target } };
+            var scope = SetupWindow(panel);
+
+            scope.MouseEnter(target);
+            var timer = Assert.Single(Dispatcher.SnapshotTimersForUnitTests());
+            panel.Children.Remove(target);
+
+            Assert.False(timer.IsEnabled);
+        }
+
+        [Fact]
+        public void Clicked_Target_Can_Show_Again_After_Reattaching()
+        {
+            using var app = UnitTestApplication.Start(ConfigureServices(TestServices.FocusableWindow));
+            var target = new Decorator { [ToolTip.TipProperty] = "Tip", [ToolTip.ShowDelayProperty] = 0 };
+            var panel = new Panel { Children = { target } };
+            var scope = SetupWindow(panel);
+
+            scope.MouseEnter(target);
+            AssertToolTipOpen(target);
+            var point = scope.GetPointerPosition(target);
+            scope.SendRawPointerEvent(RawPointerEventType.LeftButtonDown, scope.Window.InputRoot, point);
+            scope.SendRawPointerEvent(RawPointerEventType.LeftButtonUp, scope.Window.InputRoot, point);
+            Assert.False(ToolTip.GetIsOpen(target));
+
+            panel.Children.Remove(target);
+            panel.Children.Add(target);
+            scope.MouseEnter(target);
+            AssertToolTipOpen(target);
+        }
+
+        [Fact]
+        public void Closing_Previous_Tip_Can_Detach_Next_Target()
+        {
+            using var app = UnitTestApplication.Start(ConfigureServices(TestServices.FocusableWindow));
+            var first = new Decorator { [ToolTip.TipProperty] = "First", [ToolTip.ShowDelayProperty] = 0 };
+            var next = new Decorator { [ToolTip.TipProperty] = "Next", [ToolTip.ShowDelayProperty] = 0 };
+            var panel = new Panel { Children = { first, next } };
+            var scope = SetupWindow(panel);
+            ToolTip.AddToolTipClosingHandler(first, (_, _) => panel.Children.Remove(next));
+
+            scope.MouseEnter(first);
+            AssertToolTipOpen(first);
+            scope.SendRawPointerEvent(RawPointerEventType.Move, scope.Window.InputRoot, scope.GetPointerPosition(next));
+            Assert.False(next.IsAttachedToVisualTree);
+            Assert.False(ToolTip.GetIsOpen(next));
+
+            panel.Children.Add(next);
+            scope.MouseEnter(next);
+            AssertToolTipOpen(next);
+        }
+
+        [Fact]
         public void Should_Close_When_Tip_Is_Opened_And_Detached_From_Visual_Tree()
         {
             using (UnitTestApplication.Start(ConfigureServices(TestServices.FocusableWindow)))
