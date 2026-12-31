@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using Avalonia.Collections.Pooled;
 using Avalonia.Media;
 using Avalonia.Platform;
+using Avalonia.Reactive;
 using Avalonia.Rendering.Composition.HitTesting;
 
 namespace Avalonia.Rendering.Composition
@@ -238,5 +239,18 @@ namespace Avalonia.Rendering.Composition
         /// Registers the composition target for explicit redraw
         /// </summary>
         public void RequestRedraw() => RegisterForSerialization();
+
+        internal IDisposable RequestReleaseIfDisabled()
+        {
+            var compositor = Compositor.Server;
+            compositor.PendingTargetReleases += Server.ReleaseIfDisabled;
+
+            // The GPU may still have the last frame bound. Wait for actual rendering instead
+            // of waking an idle device just to discard buffers it may have to recreate.
+            if (!compositor.UsesPlatformGraphics)
+                Compositor.PostServerJob(compositor.ReleasePendingTargets, postTarget: true);
+
+            return Disposable.Create(() => compositor.PendingTargetReleases -= Server.ReleaseIfDisabled);
+        }
     }
 }

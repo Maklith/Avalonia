@@ -15,6 +15,7 @@ using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Reactive;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using Avalonia.Utilities;
 
 namespace Avalonia.Controls
@@ -226,6 +227,7 @@ namespace Avalonia.Controls
         private bool _positionWasSet;
         private bool _wasShownBefore;
         private IDisposable? _modalSubscription;
+        private IDisposable? _pendingRenderTargetRelease;
         private PlatformAllowedWindowActions _allowedWindowActions = PlatformAllowedWindowActions.All;
 
         /// <summary>
@@ -884,6 +886,20 @@ namespace Avalonia.Controls
 
                 StopRendering();
 
+                if (_pendingRenderTargetRelease == null)
+                {
+                    var disabled = Renderer.Compositor.RequestCommitAsync();
+                    _pendingRenderTargetRelease = DispatcherTimer.Run(() =>
+                    {
+                        // A stalled frame must not consume the request before the hide is applied.
+                        if (!disabled.IsCompleted)
+                            return true;
+
+                        _pendingRenderTargetRelease = Renderer.CompositionTarget.RequestReleaseIfDisabled();
+                        return false;
+                    }, TimeSpan.FromSeconds(5), DispatcherPriority.Background);
+                }
+
                 if (_children.Count > 0)
                 {
                     foreach (var child in _children.ToArray())
@@ -1003,6 +1019,8 @@ namespace Avalonia.Controls
                     return null;
                 }
 
+                _pendingRenderTargetRelease?.Dispose();
+                _pendingRenderTargetRelease = null;
                 _showingAsDialog = modal;
                 RaiseEvent(new RoutedEventArgs(WindowOpenedEvent));
 
@@ -1461,6 +1479,8 @@ namespace Avalonia.Controls
         private protected sealed override void HandleClosed()
         {
             _shown = false;
+            _pendingRenderTargetRelease?.Dispose();
+            _pendingRenderTargetRelease = null;
 
             base.HandleClosed();
 

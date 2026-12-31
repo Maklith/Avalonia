@@ -384,7 +384,7 @@ namespace Avalonia.Rendering.Composition.Server
                 _fullRedrawRequested = false;
                 _redrawRequested = false;
                 DirtyRects.Initialize(renderBounds);
-
+                _compositor.ReleasePendingTargets();
             }
             catch
             {
@@ -432,6 +432,12 @@ namespace Avalonia.Rendering.Composition.Server
             _disposed = true;
             ResetRenderTarget();
             _compositor.RemoveCompositionTarget(this);
+        }
+
+        internal void ReleaseIfDisabled()
+        {
+            if (!_disposed && !IsEnabled)
+                ResetRenderTarget();
         }
 
         public void ResetRenderTarget()

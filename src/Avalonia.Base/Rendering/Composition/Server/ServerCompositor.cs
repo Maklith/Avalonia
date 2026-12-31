@@ -37,6 +37,8 @@ namespace Avalonia.Rendering.Composition.Server
         private Thread? _safeThread;
         private bool _uiThreadIsInsideRender;
         public PlatformRenderInterfaceContextManager RenderInterface { get; }
+        internal bool UsesPlatformGraphics { get; }
+        internal event Action? PendingTargetReleases;
         internal static readonly object RenderThreadDisposeStartMarker = new();
         internal static readonly object RenderThreadJobsStartMarker = new();
         internal static readonly object RenderThreadJobsEndMarker = new();
@@ -61,6 +63,7 @@ namespace Avalonia.Rendering.Composition.Server
             Animations = new();
             _renderLoop = renderLoop;
             _dispatcher = dispatcher;
+            UsesPlatformGraphics = platformGraphics != null;
             RenderInterface = new PlatformRenderInterfaceContextManager(platformGraphics);
             RenderInterface.ContextDisposed += RT_OnContextDisposed;
             RenderInterface.ContextCreated += RT_OnContextCreated;
@@ -74,6 +77,12 @@ namespace Avalonia.Rendering.Composition.Server
             lock (_batches) 
                 _batches.Enqueue(batch);
             _renderLoop.Wakeup();
+        }
+
+        internal void ReleasePendingTargets()
+        {
+            if (PendingTargetReleases != null)
+                Interlocked.Exchange(ref PendingTargetReleases, null)?.Invoke();
         }
 
         internal void UpdateServerTime() => ServerNow = Clock.Elapsed;

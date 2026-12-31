@@ -10,6 +10,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Markup.Xaml.Templates;
 using Avalonia.Media;
 using Avalonia.Platform;
+using Avalonia.Platform.Surfaces;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.UnitTests;
@@ -108,6 +109,119 @@ namespace Avalonia.Controls.UnitTests
 
                 Assert.False(window.IsVisible);
             }
+        }
+
+        [Fact]
+        public void Reentrant_Hide_Leaves_Only_One_Timeout_Which_Close_Cancels()
+        {
+            using var app = UnitTestApplication.Start(TestServices.StyledWindow);
+            var window = new Window();
+            window.Show();
+            var timers = Dispatcher.SnapshotTimersForUnitTests();
+            var reentered = false;
+            window.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == Visual.IsVisibleProperty && !window.IsVisible && !reentered)
+                {
+                    reentered = true;
+                    window.Hide();
+                }
+            };
+            window.Hide();
+            Assert.True(reentered);
+            var timer = Assert.Single(Dispatcher.SnapshotTimersForUnitTests().Except(timers));
+            window.Close();
+            Assert.False(timer.IsEnabled);
+        }
+
+        [Fact]
+        public void Hidden_Window_Waits_For_The_Disable_Batch_Before_Releasing()
+        {
+            using var app = UnitTestApplication.Start(TestServices.StyledWindow);
+            var window = new Window();
+            window.Show();
+            var server = window.Renderer.Compositor.Server;
+            Dispatcher.UIThread.RunJobs(null, TestContext.Current.CancellationToken);
+            server.Render(false);
+            var timers = Dispatcher.SnapshotTimersForUnitTests();
+            window.Hide();
+            var timer = Assert.Single(Dispatcher.SnapshotTimersForUnitTests().Except(timers));
+            timer.ForceFire();
+            Assert.True(window.Renderer.CompositionTarget.Server.IsEnabled);
+            Assert.True(timer.IsEnabled);
+            server.Render(false);
+            Assert.False(window.Renderer.CompositionTarget.Server.IsEnabled);
+            timer.ForceFire();
+            Assert.False(timer.IsEnabled);
+            server.Render(false);
+            window.Close();
+        }
+
+        [Fact]
+        public void Hidden_Window_Releases_Render_Target_And_Layer_Unless_Shown_Again()
+        {
+            var layer = new Mock<IDrawingContextLayerImpl>();
+            layer.Setup(x => x.CreateDrawingContext()).Returns(Mock.Of<IDrawingContextImpl>());
+            var drawing = new Mock<IDrawingContextImpl>();
+            drawing.Setup(x => x.CreateLayer(It.IsAny<PixelSize>())).Returns(layer.Object);
+            var target = new Mock<IRenderTarget>();
+            target.SetupGet(x => x.PlatformRenderTargetState).Returns(PlatformRenderTargetState.Ready);
+            target.Setup(x => x.CreateDrawingContext(It.IsAny<IRenderTarget.RenderTargetSceneInfo>(),
+                out It.Ref<RenderTargetDrawingContextProperties>.IsAny)).Returns(drawing.Object);
+
+            var backend = new Mock<IPlatformRenderInterfaceContext>();
+            backend.SetupGet(x => x.PublicFeatures).Returns(new Dictionary<Type, object>());
+            backend.Setup(x => x.IsReadyToCreateRenderTarget(It.IsAny<IEnumerable<IPlatformRenderSurface>>())).Returns(true);
+            backend.SetupSequence(x => x.CreateRenderTarget(It.IsAny<IEnumerable<IPlatformRenderSurface>>()))
+                .Returns(target.Object)
+                .Returns(TestServices.StyledWindow.RenderInterface!.CreateBackendContext(null).CreateRenderTarget([]));
+            var platform = new Mock<IPlatformRenderInterface>();
+            platform.Setup(x => x.CreateBackendContext(null)).Returns(backend.Object);
+
+            using var app = UnitTestApplication.Start(TestServices.StyledWindow.With(renderInterface: platform.Object));
+            var window = new Window();
+            void Render()
+            {
+                Dispatcher.UIThread.RunJobs(null, TestContext.Current.CancellationToken);
+                window.Renderer.Compositor.Server.Render(false);
+            }
+
+            window.Show();
+            Render();
+            drawing.Verify(x => x.CreateLayer(It.IsAny<PixelSize>()), Times.Once);
+            var timers = Dispatcher.SnapshotTimersForUnitTests();
+            window.Hide();
+            Render();
+            var timer = Assert.Single(Dispatcher.SnapshotTimersForUnitTests().Except(timers));
+            window.Show();
+            Render();
+            Assert.False(timer.IsEnabled);
+
+            // Cancel an expired timeout before its render-thread job runs, then hide again.
+            window.Hide();
+            Render();
+            Assert.Single(Dispatcher.SnapshotTimersForUnitTests().Except(timers)).ForceFire();
+            window.Show();
+            window.Hide();
+            Render(); // Drain the cancelled release batch.
+            Render(); // Apply the next hide before advancing its timer.
+            Assert.False(window.Renderer.CompositionTarget.Server.IsEnabled);
+            target.Verify(x => x.Dispose(), Times.Never);
+            layer.Verify(x => x.Dispose(), Times.Never);
+
+            Assert.Single(Dispatcher.SnapshotTimersForUnitTests().Except(timers)).ForceFire();
+            Render();
+            Assert.False(window.Renderer.CompositionTarget.Server.IsEnabled);
+            layer.Verify(x => x.Dispose(), Times.Once);
+            target.Verify(x => x.Dispose(), Times.Once);
+            window.Show();
+            Render();
+            backend.Verify(x => x.CreateRenderTarget(It.IsAny<IEnumerable<IPlatformRenderSurface>>()), Times.Exactly(2));
+
+            window.Hide();
+            var pending = Assert.Single(Dispatcher.SnapshotTimersForUnitTests().Except(timers));
+            window.Close();
+            Assert.False(pending.IsEnabled);
         }
 
         [Fact]
